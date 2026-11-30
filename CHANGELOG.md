@@ -3,6 +3,26 @@
 Versions follow the release tags. Unreleased work is on `develop` or a `feature/*` branch until it's
 merged and tagged.
 
+## Unreleased
+
+### Fixed
+
+- **No item alongside param mods such as SebasLv100's Easy Mode.** The log said `couldn't add the item
+  row ... row name is outside the string table`. Params saved by an editor carry row names, and the mod
+  read the game's copy only up to where the names start, mistaking that for its length, so every name
+  looked out of place. It now reads the row table and the rows it points to, wherever an editor put
+  them, and leaves the names behind, which the game never reads. Any item table another mod loads is
+  accepted, and the copy with the item added is written in the game's own layout.
+- When the function that hands out items can't be found, only giving the item stops: placing, resting
+  and respawning keep working for characters who already have it. Before, the whole bonfire switched off.
+
+### Testing
+
+- The `hooked` scenario's stand-in mod names every row of the item table it swaps in, as param editors
+  do, so both mods have to add their items to a table laid out like Easy Mode's.
+- Unit tests for named, cut-off and out-of-order item tables, and for the d3d11.dll hook from a 0.11.0
+  report, which 0.12.0 already finds ItemGive behind.
+
 ## 0.12.0 (2026-11-13)
 
 Holding up better when other mods change the game's code.

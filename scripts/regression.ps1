@@ -41,7 +41,9 @@ param(
     [switch]$InGame,
     [string[]]$Scenario = @('full', 'alone', 'hooked', 'seamless', 'coop', 'inventory', 'fresh', 'damaged'),
     [string]$EasyComeEasyGo = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'ds2-easy-come-easy-go'),
-    [string]$GameDir = 'C:\Games\Steam\steamapps\common\Dark Souls II Scholar of the First Sin\Game',
+    # The game's Game folder. Found through Steam's library list when left out, so it still works after
+    # the install moves to another drive.
+    [string]$GameDir = '',
     [string]$Exe = '',
     [int]$TimeoutMinutes = 15,
     # Logs every SuspendThread and ResumeThread call in the game to ds2_suspend_trace.log. It changes
@@ -54,6 +56,35 @@ $ErrorActionPreference = 'Stop'
 # Through -File a list arrives as one string, so split it here.
 $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $PocketBonfire = Split-Path $PSScriptRoot
+
+# Every Steam library is listed in libraryfolders.vdf, under whichever Steam install the registry names.
+function Find-GameDir {
+    $game = 'steamapps\common\Dark Souls II Scholar of the First Sin\Game'
+    $steams = @(
+        (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath,
+        (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
+    ) | Where-Object { $_ }
+    $libraries = @(foreach ($steam in $steams) {
+        $steam
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            Select-String -Path $vdf -Pattern '"path"\s+"([^"]+)"' | ForEach-Object { $_.Matches[0].Groups[1].Value -replace '\\\\', '\' }
+        }
+    })
+    $libraries += Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'Games\Steam'; Join-Path $_.Root 'Steam' }
+    foreach ($library in $libraries | Select-Object -Unique) {
+        $dir = Join-Path $library $game
+        if (Test-Path (Join-Path $dir 'DarkSoulsII.exe')) { return $dir }
+    }
+    return $null
+}
+if (-not $GameDir) {
+    $GameDir = Find-GameDir
+    if (-not $GameDir) { throw "Couldn't find Dark Souls II in any Steam library. Pass -GameDir with the game's Game folder." }
+    Write-Host "Game folder: $GameDir"
+} elseif (-not (Test-Path (Join-Path $GameDir 'DarkSoulsII.exe'))) {
+    throw "No DarkSoulsII.exe in $GameDir. Pass the game's Game folder, or leave -GameDir out to find it through Steam."
+}
 if (-not $Exe) { $Exe = Join-Path $GameDir 'DarkSoulsII.exe' }
 $results = New-Object System.Collections.Generic.List[string]
 $script:prefix = ''
@@ -213,7 +244,7 @@ $scenarios = [ordered]@{
             }
             Set-Content $lazyLoad $out -Encoding ascii
         }
-        Want  = @{ 'ds2_hookfirst.log' = @('hooked ', "swapped the item table for the copy without the mods' rows: true") }
+        Want  = @{ 'ds2_hookfirst.log' = @('hooked ', 'and every row named', "swapped the item table for the copy without the mods' rows: true") }
         Bad   = @{ 'ds2_hookfirst.log' = @('not found', 'hook failed', 'nothing hooked', 'not enabled', 'item table swap:') }
         # Once when the game made the table, and again after the swap took the rows away.
         Count = @{ 'pocket_bonfire.log' = @{ 'item row added' = 2 }; 'easy_come_easy_go.log' = @{ 'item row added' = 2 } }

@@ -7,8 +7,12 @@
 //! - row table: { u64 id, u64 data offset, u64 name offset }, sorted by id
 //! - row data: fixed-size rows, then the string table holding row names
 //!
-//! The game's own params have no names, but params saved by some editors do. Names are kept: the
+//! The game's own params have no names, but params saved by some editors do. `parse` keeps them: the
 //! string table is carried over as it is, and each row keeps its place in it.
+//!
+//! A param another mod loaded into the game can be laid out however its editor saved it, so
+//! `parse_rows` and `read_with` take only what the game itself uses: the row table and the rows its
+//! offsets point to. Names are left behind, since the game never reads them.
 
 use std::fmt;
 
@@ -22,6 +26,7 @@ pub enum ParamError {
     DuplicateId(u32),
     WrongRowSize { expected: usize, got: usize },
     TooManyRows,
+    Unreadable { at: usize, len: usize },
 }
 
 impl fmt::Display for ParamError {
@@ -32,6 +37,7 @@ impl fmt::Display for ParamError {
             ParamError::DuplicateId(id) => write!(f, "row {id} already exists"),
             ParamError::WrongRowSize { expected, got } => write!(f, "row is {got} bytes, this param uses {expected}"),
             ParamError::TooManyRows => write!(f, "row count doesn't fit in a u16"),
+            ParamError::Unreadable { at, len } => write!(f, "couldn't read {len} bytes at +{at:#x}"),
         }
     }
 }
@@ -62,6 +68,80 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+/// The largest param `read_with` will copy. The game's ItemParam is well under a megabyte.
+const MAX_LEN: usize = 16 << 20;
+
+/// How many bytes the header and row table take, from the header alone.
+pub fn table_len(header: &[u8]) -> Result<usize, ParamError> {
+    if header.len() < HEADER {
+        return Err(ParamError::TooShort);
+    }
+    let count = u16::from_le_bytes([header[0x0a], header[0x0b]]) as usize;
+    Ok(HEADER + count * ENTRY)
+}
+
+/// Each row's id and data offset, and the row size, from the header and row table alone. Only what
+/// the game relies on is checked: ids in order, and rows that don't overlap the table. Where the rows
+/// are, what order they're in and what follows them is up to whichever editor saved the file.
+fn row_layout(head: &[u8]) -> Result<(usize, Vec<(u32, usize)>), ParamError> {
+    use ParamError::UnsupportedLayout as Bad;
+    let table = table_len(head)?;
+    if head.len() < table {
+        return Err(ParamError::TooShort);
+    }
+    let count = (table - HEADER) / ENTRY;
+    if count == 0 {
+        return Err(Bad("no rows to take the row size from"));
+    }
+    let mut rows = Vec::with_capacity(count);
+    for i in 0..count {
+        let entry = HEADER + i * ENTRY;
+        let id = u64_at(head, entry);
+        let offset = u64_at(head, entry + 8) as usize;
+        if id > u32::MAX as u64 {
+            return Err(Bad("row id doesn't fit in a u32"));
+        }
+        if offset < table || offset >= MAX_LEN {
+            return Err(Bad("a row's data is outside the param"));
+        }
+        rows.push((id as u32, offset));
+    }
+    if let Some(w) = rows.windows(2).find(|w| w[0].0 >= w[1].0) {
+        return Err(if w[0].0 == w[1].0 { ParamError::DuplicateId(w[0].0) } else { Bad("row ids aren't sorted") });
+    }
+
+    // The usual layout: rows back to back from the data offset up to the string table. Otherwise the
+    // smallest gap between two rows is the row size, which holds however the rows are ordered.
+    let (data, strings) = (u64_at(head, 0x30) as usize, u32_at(head, 0) as usize);
+    let usual = (strings > data && (strings - data).is_multiple_of(count)).then(|| (strings - data) / count);
+    let fits = |size: usize| rows.iter().all(|&(_, at)| at >= data && at + size <= strings);
+    let row_size = match usual.filter(|&size| fits(size)) {
+        Some(size) => size,
+        None => {
+            let mut offsets: Vec<usize> = rows.iter().map(|&(_, at)| at).collect();
+            offsets.sort_unstable();
+            offsets.dedup();
+            offsets.windows(2).map(|w| w[1] - w[0]).min().ok_or(Bad("can't tell the row size"))?
+        }
+    };
+    Ok((row_size, rows))
+}
+
+/// Copies a param out of memory, through `read(offset, len)`, which reads relative to its start. It
+/// reads the header, then the row table, then as far as the last row reaches: never further, since
+/// what follows the rows is the editor's business and needn't be there at all.
+pub fn read_with(read: impl Fn(usize, usize) -> Option<Vec<u8>>) -> Result<Vec<u8>, ParamError> {
+    let read = |at: usize, len: usize| read(at, len).filter(|b| b.len() == len).ok_or(ParamError::Unreadable { at, len });
+    let header = read(0, HEADER)?;
+    let head = read(0, table_len(&header)?)?;
+    let (row_size, rows) = row_layout(&head)?;
+    let len = rows.iter().map(|&(_, at)| at + row_size).max().unwrap_or(head.len());
+    if len > MAX_LEN {
+        return Err(ParamError::UnsupportedLayout("larger than any param"));
+    }
+    read(0, len)
 }
 
 impl Param {
@@ -112,6 +192,31 @@ impl Param {
         let mut header = [0u8; 0x30];
         header.copy_from_slice(&bytes[..0x30]);
         Ok(Param { header, row_size, rows, strings: bytes[strings..].to_vec() })
+    }
+
+    /// Takes just the rows, wherever the row table says they are, and leaves the names and anything
+    /// else after them behind. For a param the game loaded, which any editor may have saved: `to_bytes`
+    /// then writes it in the game's own layout, rows in table order and no names.
+    pub fn parse_rows(bytes: &[u8]) -> Result<Param, ParamError> {
+        let (row_size, layout) = row_layout(bytes)?;
+        let mut rows = Vec::with_capacity(layout.len());
+        for (id, at) in layout {
+            let data = bytes.get(at..at + row_size).ok_or(ParamError::UnsupportedLayout("a row's data is outside the param"))?;
+            rows.push(Row { id, data: data.to_vec(), name: None });
+        }
+        let mut header = [0u8; 0x30];
+        header.copy_from_slice(&bytes[..0x30]);
+        Ok(Param { header, row_size, rows, strings: Vec::new() })
+    }
+
+    /// Gives every row a name, its id in text, as some editors save them. For tests that need a param
+    /// laid out the way those editors leave it.
+    pub fn name_every_row(&mut self) {
+        self.strings.clear();
+        for row in &mut self.rows {
+            row.name = Some(self.strings.len());
+            self.strings.extend_from_slice(format!("row {}\0", row.id).as_bytes());
+        }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, ParamError> {
@@ -237,6 +342,71 @@ mod tests {
         assert_eq!(name_of(1), None);
         assert_eq!(name_of(2).as_deref(), Some(&b"thirty"[..]));
         assert_eq!(Param::parse(&bytes).unwrap().row(30), Some(&[3u8; 4][..]));
+    }
+
+    /// What the game holds after loading a named file, read the way 0.12.0 read it: up to the string
+    /// table offset and no further, which cuts the names off. Every named param failed this way.
+    #[test]
+    fn rows_parse_without_the_names_that_follow_them() {
+        let bytes = named();
+        let strings = u32_at(&bytes, 0) as usize;
+        let cut = &bytes[..strings];
+        assert_eq!(Param::parse(cut), Err(ParamError::UnsupportedLayout("row name is outside the string table")));
+        let p = Param::parse_rows(cut).unwrap();
+        assert_eq!(p.rows().collect::<Vec<_>>(), [(10, &[1u8; 4][..]), (30, &[3u8; 4][..])]);
+        assert_eq!(Param::parse(&p.to_bytes().unwrap()).unwrap(), Param::parse(&sample()).unwrap());
+    }
+
+    /// Reading from memory stops at the end of the last row, so the names past it are never needed.
+    #[test]
+    fn reading_stops_at_the_last_row() {
+        let bytes = named();
+        let read = |at: usize, len: usize| bytes.get(at..at + len).map(<[u8]>::to_vec);
+        let got = read_with(read).unwrap();
+        assert_eq!(got.len(), u32_at(&bytes, 0) as usize);
+        assert!(Param::parse_rows(&got).unwrap().row(30).is_some());
+
+        let short = |at: usize, len: usize| (at + len <= HEADER).then(|| bytes[at..at + len].to_vec());
+        assert_eq!(read_with(short), Err(ParamError::Unreadable { at: 0, len: HEADER + 2 * ENTRY }));
+    }
+
+    /// Rows stored out of table order, with something between them and a string table offset that
+    /// means nothing, as an editor could leave them. The table's offsets are all that count.
+    #[test]
+    fn rows_are_found_wherever_the_table_points() {
+        let table = HEADER + 3 * ENTRY;
+        let mut b = vec![0u8; HEADER];
+        b[0x0a] = 3;
+        b[0x30..0x38].copy_from_slice(&(table as u64).to_le_bytes());
+        // Row data: 30, then 8 bytes of something else, then 10, then 20.
+        let at = [(10u64, table + 12), (20, table + 16), (30, table)];
+        for (id, offset) in at {
+            b.extend_from_slice(&id.to_le_bytes());
+            b.extend_from_slice(&(offset as u64).to_le_bytes());
+            b.extend_from_slice(&[0u8; 8]);
+        }
+        b.extend_from_slice(&[3; 4]);
+        b.extend_from_slice(&[0xEE; 8]);
+        b.extend_from_slice(&[1; 4]);
+        b.extend_from_slice(&[2; 4]);
+        b[0..4].copy_from_slice(&7u32.to_le_bytes());
+
+        let mut p = Param::parse_rows(&b).unwrap();
+        assert_eq!(p.row_size(), 4);
+        p.insert(15, vec![5; 4]).unwrap();
+        let out = Param::parse(&p.to_bytes().unwrap()).unwrap();
+        let rows: Vec<(u32, Vec<u8>)> = out.rows().map(|(id, d)| (id, d.to_vec())).collect();
+        assert_eq!(rows, [(10, vec![1; 4]), (15, vec![5; 4]), (20, vec![2; 4]), (30, vec![3; 4])]);
+    }
+
+    #[test]
+    fn a_named_param_round_trips_and_its_rows_survive_parse_rows() {
+        let mut p = Param::parse(&sample()).unwrap();
+        p.name_every_row();
+        let bytes = p.to_bytes().unwrap();
+        assert_eq!(Param::parse(&bytes).unwrap(), p);
+        assert!(bytes.ends_with(b"row 30\0"));
+        assert_eq!(Param::parse_rows(&bytes).unwrap().rows().count(), 2);
     }
 
     #[test]

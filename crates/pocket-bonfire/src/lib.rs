@@ -249,10 +249,10 @@ fn start_quick_start(module: &ds2::module::Module, config: &Settings, seamless: 
     }
 }
 
-/// Reads a whole param from memory. It starts with its own length, as the file does.
-fn read_param(addr: usize) -> Option<Vec<u8>> {
-    let len = ds2::mem::read::<u32>(addr)? as usize;
-    (0x40..=16 << 20).contains(&len).then(|| ds2::mem::read_bytes(addr, len)).flatten()
+/// Copies a param out of memory, up to the end of its last row. Its first field isn't its length: it's
+/// where the row names start, which is the end only when it has none (see `param::read_with`).
+fn read_param(addr: usize) -> Result<Vec<u8>, ds2::param::ParamError> {
+    ds2::param::read_with(|at, len| ds2::mem::read_bytes(addr + at, len))
 }
 
 unsafe fn install(target: usize, detour: *mut c_void, orig: &AtomicUsize) -> Result<(), String> {
@@ -438,7 +438,7 @@ impl Mod {
             return;
         }
         self.item_row = match read_param(current).map(|bytes| item::add_row(&bytes)) {
-            Some(Ok(Some(with_row))) => {
+            Ok(Ok(Some(with_row))) => {
                 let copy: &'static mut [u8] = Vec::leak(with_row);
                 let new = copy.as_ptr() as usize;
                 if addrs.set_item_param(new) {
@@ -449,16 +449,16 @@ impl Mod {
                     ItemRow::Failed(current)
                 }
             }
-            Some(Ok(None)) => {
+            Ok(Ok(None)) => {
                 log::line("ItemParam already has the item".into());
                 ItemRow::In(current)
             }
-            Some(Err(e)) => {
+            Ok(Err(e)) => {
                 log::line(format!("couldn't add the item row, so the item won't be given: {e}"));
                 ItemRow::Failed(current)
             }
-            None => {
-                log::line(format!("couldn't read ItemParam at {current:#x}, so the item won't be given"));
+            Err(e) => {
+                log::line(format!("couldn't read ItemParam at {current:#x}, so the item won't be given: {e}"));
                 ItemRow::Failed(current)
             }
         };
@@ -486,6 +486,12 @@ impl Mod {
         let Some(name) = self.character.clone() else { return };
         if self.store.item_given(&name) || self.bonfire.is_some() {
             self.item_settled = true;
+            return;
+        }
+        if addrs.item_give.is_none() {
+            // Not marked as given, so a launch that can find ItemGive still hands it out.
+            self.item_settled = true;
+            log::line(format!("couldn't give the item to {}: ItemGive wasn't found", String::from_utf16_lossy(&name)));
             return;
         }
         let a = *addrs;

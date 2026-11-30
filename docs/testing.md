@@ -52,7 +52,7 @@ and a screenshot of a stuck run are kept in `out\regression-<time>\`.
 |---|---|---|---|---|
 | `full` | Steam | As installed | Defaults | Blocked by the mods |
 | `alone` | Steam | None | Defaults | Blocked by the mods |
-| `hooked` | Steam | As installed, plus `crates/hookfirst` loaded first, hooking every function the mods hook, and once a save is loaded swapping the item table for a copy without the mods' rows | Defaults | Blocked by the mods |
+| `hooked` | Steam | As installed, plus `crates/hookfirst` loaded first, hooking every function the mods hook, and once a save is loaded swapping the item table for a copy without the mods' rows and with a name on every row, as param editors save them | Defaults | Blocked by the mods |
 | `seamless` | Steam | As installed | Network check and network block off | Blocked by the test DLL instead |
 | `coop` | `ds2sc_launcher.exe` (Seamless Co-op), through Explorer | As installed, plus Seamless | Defaults | Open: the mods must see Seamless; Mod Engine's block is turned off for the run |
 | `inventory` | Steam | As installed, plus DS2 Inventory Suite's `winmm.dll` next to the exe, which hooks the item code before the mods load | Defaults | Blocked by the mods |
@@ -92,7 +92,8 @@ a double-click does, so the runner starts it through Explorer.
 
 ### Requirements
 
-- The Steam version of Scholar of the First Sin 1.03.
+- The Steam version of Scholar of the First Sin 1.03. The runner finds its folder through Steam's
+  library list on any drive; pass `-GameDir` with the `Game` folder if it can't.
 - A save whose last bonfire is in the map the character stands in.
 - For `coop`: Seamless Co-op in the game folder with a password set, and a `.co2` copy of the save.
 - For `inventory`: DS2 Inventory Overhaul's zip from Nexus (mod 1811), extracted. The runner copies its

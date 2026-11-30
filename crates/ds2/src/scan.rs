@@ -262,6 +262,16 @@ mod tests {
         assert_eq!(find_function_in(&hooked, ITEM_GIVE_AOB), Ok(0));
     }
 
+    /// irockdude554's log from 0.11.0, under Seamless Co-op: ItemGive hooked by a d3d11.dll with the
+    /// same padded 14-byte jump. 0.12.0 finds the function behind it.
+    #[test]
+    fn the_d3d11_hook_from_irockdude554s_log_is_skipped() {
+        let mut hooked = ITEM_GIVE;
+        hooked[..16].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0, 0x20, 0x29, 0x2F, 0x65, 0, 0, 0, 0, 0x90, 0x90]);
+        assert_eq!(hook_len(&hooked), Some(16));
+        assert_eq!(find_function_in(&hooked, ITEM_GIVE_AOB), Ok(0));
+    }
+
     #[test]
     fn the_rest_must_still_match_behind_a_hook() {
         let mut other = ITEM_GIVE;

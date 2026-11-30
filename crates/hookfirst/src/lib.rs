@@ -42,14 +42,14 @@ pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mu
 const MOD_ITEMS: [(u32, &str); 2] = [(60_355_010, "Pocket Bonfire"), (60_595_010, "Easy Go")];
 
 fn read_param(addr: usize) -> Option<Vec<u8>> {
-    let len = ds2::mem::read::<u32>(addr)? as usize;
-    (0x40..=16 << 20).contains(&len).then(|| ds2::mem::read_bytes(addr, len)).flatten()
+    ds2::param::read_with(|at, len| ds2::mem::read_bytes(addr + at, len)).ok()
 }
 
 /// Does what another mod that edits items might: keeps a copy of the item table the game first made,
 /// and once a save is loaded and the mods have added their rows, points the game at that copy, which
 /// lacks them. Both mods have to notice and add their rows again, or their items lose their names and
-/// stop working.
+/// stop working. The copy has a name on every row, the way param editors save them (SebasLv100's Easy
+/// Mode is one), which 0.12.0 refused.
 fn swap_item_table() {
     use std::time::{Duration, Instant};
     let Ok(module) = game::game_module() else { return };
@@ -68,12 +68,16 @@ fn swap_item_table() {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let rows: Vec<&str> = match ds2::param::Param::parse(&stock) {
-        Ok(p) => MOD_ITEMS.iter().filter(|(id, _)| p.row(*id).is_some()).map(|(_, n)| *n).collect(),
-        Err(_) => vec!["unreadable"],
+    let (rows, stock): (Vec<&str>, Vec<u8>) = match ds2::param::Param::parse_rows(&stock) {
+        Ok(mut p) => {
+            let rows = MOD_ITEMS.iter().filter(|(id, _)| p.row(*id).is_some()).map(|(_, n)| *n).collect();
+            p.name_every_row();
+            (rows, p.to_bytes().unwrap_or(stock))
+        }
+        Err(_) => (vec!["unreadable"], stock),
     };
     log::line(format!(
-        "item table copied as the game made it, {} bytes, with the mods' rows: {}",
+        "item table copied as the game made it and every row named, {} bytes, with the mods' rows: {}",
         stock.len(),
         if rows.is_empty() { "none".into() } else { rows.join(", ") }
     ));
