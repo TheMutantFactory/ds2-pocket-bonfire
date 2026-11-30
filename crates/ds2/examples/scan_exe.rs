@@ -123,9 +123,13 @@ fn damaged(file: &[u8], pe: usize, size_of_image: usize, sections: &[Section]) -
         }
         let module = Module { base: image.as_ptr() as usize, size: size_of_image, timestamp: 0 };
         let got = outcome(&module);
+        // ItemGive only hands items out, so losing it must leave everything else working.
+        let item_give_dropped = sig.name == "ItemGive" && game::resolve(&module).is_ok_and(|a| a.item_give.is_none());
         image[sig.rva..sig.rva + len].copy_from_slice(&saved);
         let failed: Vec<&String> = got.iter().filter_map(|r| r.as_ref().err()).collect();
         let verdict = match failed.as_slice() {
+            [] if item_give_dropped => "ok: only giving items is off, everything else resolves".to_string(),
+            [] if sig.name == "ItemGive" => "FAILS: nothing noticed, item_give is still set".to_string(),
             [one] if one.as_str() == sig.name => "ok: only its feature is off, and the error names it".to_string(),
             [] => "FAILS: nothing noticed".to_string(),
             [one] => format!("FAILS: the error names {one}"),
