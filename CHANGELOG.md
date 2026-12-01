@@ -3,7 +3,9 @@
 Versions follow the release tags. Unreleased work is on `develop` or a `feature/*` branch until it's
 merged and tagged.
 
-## Unreleased
+## 0.12.1 (2026-12-01)
+
+Getting along with mods that edit params, such as SebasLv100's Easy Mode.
 
 ### Fixed
 
@@ -15,6 +17,15 @@ merged and tagged.
   accepted, and the copy with the item added is written in the game's own layout.
 - When the function that hands out items can't be found, only giving the item stops: placing, resting
   and respawning keep working for characters who already have it. Before, the whole bonfire switched off.
+- New characters get the feather on the first try. The item is given once the player has been in
+  control for three seconds, not on the first frame. A brand-new character's first moments keep the
+  game's main thread busy, and the first try was dropped with `give the item: the game's main thread
+  didn't pick it up` before the retry worked.
+
+### Documentation
+
+- The README's Troubleshooting section covers Windows Smart App Control, which blocks the unsigned mod
+  DLLs without a word: how to tell it's on, and what to do about it.
 
 ### Testing
 
@@ -22,6 +33,9 @@ merged and tagged.
   do, so both mods have to add their items to a table laid out like Easy Mode's.
 - Unit tests for named, cut-off and out-of-order item tables, and for the d3d11.dll hook from a 0.11.0
   report, which 0.12.0 already finds ItemGive behind.
+- The in-game regression run checks the respawn against the spot that was actually saved, starts the
+  real bonfire rest with no menu left open, says what kept a bonfire menu from closing, names DLLs
+  Windows refused to load, and gives the Seamless Co-op title screen up to 10 minutes.
 
 ## 0.12.0 (2026-11-13)
 
