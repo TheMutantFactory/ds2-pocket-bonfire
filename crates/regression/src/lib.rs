@@ -295,7 +295,7 @@ fn run() {
         if config.cycles > 1 {
             info("cycle", format!("{cycle} of {}", config.cycles));
         }
-        load_save(a);
+        load_save(a, config.block_network);
         if cycle == 1 {
             check_text(a, r.pocket, r.easy);
         }
@@ -342,9 +342,15 @@ fn run() {
 /// Loads the most recent save: confirm on the title menu, then on the save list, with a virtual
 /// controller's A button, with B and Start now and then for the network check's dialogs. The state is logged every few presses, so a run that doesn't get in shows
 /// where it stood. Ends the run if it can't.
-fn load_save(a: Addresses) {
+/// With the game's own network check running and the network blocked (the seamless scenario), the
+/// title ignores input for minutes while the check waits on the blocked network: passing runs took
+/// 60 to 160 s of presses, and two runs on 2026-11-30 ran out at 240 s. Players under Seamless Co-op
+/// have the network, so only the test waits this long.
+fn load_save(a: Addresses, network_blocked: bool) {
+    let limit = Duration::from_secs(if network_blocked { 600 } else { 240 });
+    let started = Instant::now();
     let mut presses = 0u32;
-    let loaded = wait_for(Duration::from_secs(240), || {
+    let loaded = wait_for(limit, || {
         if a.playable() {
             return true;
         }
@@ -372,14 +378,14 @@ fn load_save(a: Addresses) {
         false
     });
     if !loaded {
-        fail("load save", "never got control of a character");
+        fail("load save", format!("never got control of a character in {} s", limit.as_secs()));
         // Time for the runner to take a screenshot of where it got stuck.
         std::thread::sleep(Duration::from_secs(20));
         unsafe { ExitProcess(1) };
     }
     std::thread::sleep(Duration::from_secs(4));
     let name = a.character_name().map(|n| String::from_utf16_lossy(&n)).unwrap_or_default();
-    pass("load save", format!("playing as {name}"));
+    pass("load save", format!("playing as {name}, after {presses} presses in {:.0} s", started.elapsed().as_secs_f32()));
 }
 
 fn check_text(a: Addresses, pocket: bool, easy: bool) {
