@@ -34,6 +34,10 @@ const MAIN_THREAD_WAIT: Duration = Duration::from_secs(2);
 /// After the item does something, further uses are ignored for this long, so a double use or a
 /// cancelled animation can't start a second rest while the first is opening.
 const USE_COOLDOWN: Duration = Duration::from_secs(3);
+/// How long the player must have been in control before the item is given. Right as a new character
+/// becomes playable, the game can stop polling the controller for a couple of seconds, and a call
+/// queued for the main thread then times out.
+const GRANT_SETTLE: Duration = Duration::from_secs(3);
 
 const TITLE: &str = "Pocket Bonfire";
 const SETTINGS: [Setting; 3] = [
@@ -361,6 +365,8 @@ struct Mod {
     item_settled: bool,
     /// Item uses before this are ignored.
     busy_until: Option<Instant>,
+    /// When the player last gained control, if they still have it.
+    playable_since: Option<Instant>,
 }
 
 impl Mod {
@@ -376,6 +382,7 @@ impl Mod {
             our_rest_open: false,
             item_settled: false,
             busy_until: None,
+            playable_since: None,
         }
     }
 
@@ -412,8 +419,8 @@ impl Mod {
         }
         if playable {
             self.load_character(addrs);
-            self.grant_item(addrs);
         }
+        self.grant_item(addrs);
         self.watch_rests(addrs);
         if ITEM_USED.swap(false, Ordering::SeqCst) {
             self.on_item_used(addrs, now);
@@ -477,10 +484,15 @@ impl Mod {
     }
 
     /// Gives each character one item, the first time it's seen in control. A character with a saved
-    /// bonfire has already used one, so it counts as given. If the bag isn't available yet, this
-    /// tries again on the next tick.
+    /// bonfire has already used one, so it counts as given. It waits until the player has been in
+    /// control for `GRANT_SETTLE`, and if the bag isn't available yet, it tries again on the next tick.
     fn grant_item(&mut self, addrs: &Addresses) {
-        if self.item_settled || !addrs.playable() || !matches!(self.item_row, ItemRow::In(_)) {
+        if !addrs.playable() {
+            self.playable_since = None;
+            return;
+        }
+        let since = *self.playable_since.get_or_insert_with(Instant::now);
+        if self.item_settled || since.elapsed() < GRANT_SETTLE || !matches!(self.item_row, ItemRow::In(_)) {
             return;
         }
         let Some(name) = self.character.clone() else { return };
