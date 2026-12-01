@@ -174,6 +174,14 @@ fn log_count(file: &str, text: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Where Pocket Bonfire saved this character's bonfire, from its file next to the DLL (y, z, x).
+fn saved_spot(a: Addresses) -> Option<[f32; 3]> {
+    let name: String = a.character_name()?.iter().map(|u| format!("{u:04x}")).collect();
+    let text = std::fs::read_to_string(DIR.get()?.join("pocket_bonfire").join(format!("{name}.txt"))).ok()?;
+    let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse::<f32>().ok());
+    Some([field("y")?, field("z")?, field("x")?])
+}
+
 /// Uses an item the way the game reports it: by applying its effect id to the player.
 fn use_item(a: Addresses, id: u32) -> bool {
     main_thread::call("use item", MAIN_THREAD_WAIT, move || unsafe { a.apply_sp_effect(id as i32) }) == Some(true)
@@ -456,6 +464,9 @@ fn pocket_bonfire(a: Addresses) {
     } else {
         fail("place", format!("placed {placed} times and rested {rested} times from three quick uses"));
     }
+    // Resting instead leaves the bonfire where an earlier cycle placed it, up to `USE_RADIUS` away, so
+    // the respawn is checked against where the mod saved it, not where the player stands.
+    let spot = saved_spot(a).unwrap_or(spot);
     close_menus(a);
     if a.playable() && !a.rest_menu_open() {
         pass("double use", "the game is still fine after three quick uses");
@@ -588,6 +599,14 @@ fn real_bonfire_takes_over(a: Addresses) {
     let Some(host) = a.snapshot().last_bonfire.filter(|&h| h != 0) else {
         return skip("real bonfire takes over", "no last bonfire");
     };
+    // The mod tells a real rest from its own by the menu opening while it has none of its own open.
+    // A menu still up from its rest would hide the real one, so start from no menu at all, and give
+    // the mod a few of its ticks to see that.
+    close_menus(a);
+    if a.rest_menu_open() {
+        return fail("real bonfire takes over", "the pocket bonfire's menu was still open, so a real rest couldn't be told apart");
+    }
+    std::thread::sleep(Duration::from_millis(500));
     let moves = log_count("pocket_bonfire.log", "respawned at the pocket bonfire");
     let opened = main_thread::call("real rest", MAIN_THREAD_WAIT, move || unsafe { a.rest_at_bonfire(host) }).unwrap_or(false);
     if !opened || !wait_for(Duration::from_secs(8), || a.rest_menu_open()) {
