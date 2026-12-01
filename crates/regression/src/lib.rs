@@ -663,6 +663,17 @@ fn close_menus(a: Addresses) {
     if closed {
         pass("leave menu", "back in control");
     } else {
-        fail("leave menu", "couldn't back out of the bonfire menu");
+        // Which half held it up says whether the menu or the game's state is stuck.
+        let st = a.snapshot();
+        fail(
+            "leave menu",
+            format!(
+                "couldn't back out of the bonfire menu (menu flag {}, playable {}, game_state {:?}, loading {:?})",
+                a.rest_menu_open(),
+                a.playable(),
+                st.game_state,
+                st.loading
+            ),
+        );
     }
 }
