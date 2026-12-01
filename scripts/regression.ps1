@@ -57,6 +57,11 @@ $ErrorActionPreference = 'Stop'
 $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $PocketBonfire = Split-Path $PSScriptRoot
 
+$sac = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+if ($sac -eq 1) {
+    Write-Warning "Smart App Control is on: Windows may refuse unsigned DLLs it doesn't know, such as DS2 Inventory Suite's winmm.dll. Blocked DLLs are reported by name."
+}
+
 # Every Steam library is listed in libraryfolders.vdf, under whichever Steam install the registry names.
 function Find-GameDir {
     $game = 'steamapps\common\Dark Souls II Scholar of the First Sin\Game'
@@ -393,6 +398,14 @@ foreach ($name in $Scenario) {
         foreach ($l in @($sc.GameLogs)) { if ($l -and (Test-Path (Join-Path $GameDir $l))) { Copy-Item (Join-Path $GameDir $l) $dir } }
     }
     finally { Restore-Game }
+
+    # Windows refusing a DLL (Smart App Control or another code integrity policy) leaves no log of
+    # its own, so say so by name rather than as a missing log.
+    $blocked = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3033, 3077; StartTime = $started } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'DarkSoulsII\.exe' } |
+        ForEach-Object { if ($_.Message -match '(?i)attempted to load (\S+\.dll)') { Split-Path $matches[1] -Leaf } } |
+        Select-Object -Unique
+    foreach ($dll in $blocked) { Note 'FAIL' "Windows refused to load $dll (code integrity policy, such as Smart App Control)" }
 
     # The test DLL's own results.
     $resultsFile = Join-Path $dir 'ds2_regression.results'
