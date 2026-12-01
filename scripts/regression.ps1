@@ -16,8 +16,8 @@ Scenarios:
             item uses mid-roll, with the menu open and right before a quit, no bonfire in the map,
             and a real bonfire's rest taking over.
   alone     Only the two mods: no other dllMods.
-  hooked    A test DLL (crates/hookfirst) loads first and hooks every function the mods hook, the
-            way another mod would.
+  hooked    The test DLL loads first and hooks every function the mods hook, the way another mod
+            would (crates/regression/src/hook_first.rs).
   seamless  The settings Seamless Co-op players use: the network check runs and neither mod blocks
             the network. The test DLL blocks it instead, so the modded game stays offline.
   coop      Real Seamless Co-op, started through ds2sc_launcher.exe, with the network open. Skipped
@@ -130,7 +130,7 @@ $saves = Join-Path $env:APPDATA 'DarkSoulsII'
 $run = Join-Path $PocketBonfire ("out\regression-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
 New-Item -ItemType Directory -Force $run | Out-Null
 
-$built = Invoke-Cargo $PocketBonfire build --release --quiet -p pocket-bonfire -p regression -p hookfirst
+$built = Invoke-Cargo $PocketBonfire build --release --quiet -p pocket-bonfire -p regression
 if (-not $built.Ok) { throw "build failed in $PocketBonfire`n$($built.Out)" }
 $haveEasy = Test-Path $EasyComeEasyGo
 if ($haveEasy) {
@@ -233,12 +233,12 @@ $scenarios = [ordered]@{
         Setup = { Get-ChildItem $dllMods -File -Filter '*.dll' | Where-Object { $ourNames -notcontains $_.Name } | Remove-Item }
     }
     hooked   = @{
-        Cfg   = @{ cycles = 1 }
+        # The test DLL plays the other mod. It was a DLL of its own, which Smart App Control blocked.
+        Cfg   = @{ cycles = 1; hook_first = 'true' }
         Setup = {
-            Copy-Item (Join-Path $PocketBonfire 'target\release\ds2_hookfirst.dll') $dllMods
             # First in the load order, so its hooks are in place before either mod looks.
             $out = foreach ($l in Get-Content $lazyLoad) {
-                if ($l -match '^\[LOADORDER\]') { $l; '0=ds2_hookfirst.dll' }
+                if ($l -match '^\[LOADORDER\]') { $l; '0=ds2_regression.dll' }
                 elseif ($l -match '^(\d+)=(.+)$') { '{0}={1}' -f ([int]$matches[1] + 1), $matches[2] }
                 else { $l }
             }

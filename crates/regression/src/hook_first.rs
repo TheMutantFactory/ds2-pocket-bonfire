@@ -1,22 +1,25 @@
-//! Regression test helper. `scripts/regression.ps1` loads this DLL ahead of the mods in its "hooked"
-//! scenario. From `DllMain`, before any mod starts, it hooks the start of every game function either
-//! mod hooks, with MinHook, the way another mod would. Each hook passes straight through, so the game
+//! The "hooked" scenario's stand-in for another mod, inside the test DLL. It used to be a DLL of its
+//! own, `ds2_hookfirst.dll`, but Windows Smart App Control refused to load that unsigned DLL while it
+//! let this one through, so the scenario never ran. The runner lists this DLL first in the load order
+//! for the scenario and sets `hook_first=true`.
+//!
+//! From `DllMain`, before either mod starts, it hooks the start of every game function either mod
+//! hooks, with MinHook, the way another mod would. Each hook passes straight through, so the game
 //! behaves the same, but the first bytes of each function are now a jump. That's what made players'
 //! logs say "signature ... matched 0 times".
 //!
 //! Once a save is loaded, it also swaps the game's item table for a copy without the mods' rows, as a
-//! mod that edits items might, so the test checks both mods put their rows back.
-
-#![cfg(all(windows, target_pointer_width = "64"))]
+//! mod that edits items might, so the test checks both mods put their rows back. It writes to its own
+//! log, `ds2_hookfirst.log`, which the runner checks.
 
 use ds2::game::{self, SIGNATURES};
-use ds2::{log, scan};
+use ds2::scan;
 use minhook::MinHook;
 use std::ffi::c_void;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
-const DLL_PROCESS_ATTACH: u32 = 1;
-/// Easy Come, Easy Go's quit function, which this repo's signature list doesn't have.
-const AOB_QUIT_TO_TITLE: &str = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 89 E0 22 00 00 E8 ? ? ? ? 48 8B 05 ? ? ? ? 33 D2";
 /// Room for each pass-through detour: `jmp [rip+0]` and the address it jumps to, 14 bytes.
 const THUNK_STRIDE: usize = 16;
 
@@ -26,17 +29,6 @@ extern "system" {
 }
 const MEM_COMMIT_RESERVE: u32 = 0x3000;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-
-#[no_mangle]
-pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
-    if reason == DLL_PROCESS_ATTACH {
-        log::init(DllMain as *const () as usize, "ds2_hookfirst.log");
-        let summary = ds2::hooks::serialized(|| unsafe { hook_everything() });
-        log::line(summary);
-        std::thread::spawn(swap_item_table);
-    }
-    1
-}
 
 /// The two mods' item rows, to say whether the stock copy really lacks them.
 const MOD_ITEMS: [(u32, &str); 2] = [(60_355_010, "Pocket Bonfire"), (60_595_010, "Easy Go")];
@@ -54,7 +46,7 @@ fn swap_item_table() {
     use std::time::{Duration, Instant};
     let Ok(module) = game::game_module() else { return };
     let Ok(addrs) = game::resolve(&module) else {
-        log::line("item table swap: the game's addresses weren't found".into());
+        note("item table swap: the game's addresses weren't found".into());
         return;
     };
     let started = Instant::now();
@@ -63,7 +55,7 @@ fn swap_item_table() {
             break bytes;
         }
         if started.elapsed() > Duration::from_secs(180) {
-            log::line("item table swap: the game never loaded its item table".into());
+            note("item table swap: the game never loaded its item table".into());
             return;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -76,14 +68,14 @@ fn swap_item_table() {
         }
         Err(_) => (vec!["unreadable"], stock),
     };
-    log::line(format!(
+    note(format!(
         "item table copied as the game made it and every row named, {} bytes, with the mods' rows: {}",
         stock.len(),
         if rows.is_empty() { "none".into() } else { rows.join(", ") }
     ));
     while !addrs.playable() {
         if started.elapsed() > Duration::from_secs(600) {
-            log::line("item table swap: no save was loaded".into());
+            note("item table swap: no save was loaded".into());
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -91,7 +83,7 @@ fn swap_item_table() {
     std::thread::sleep(Duration::from_secs(1));
     let copy: &'static mut [u8] = Vec::leak(stock);
     let swapped = addrs.set_item_param(copy.as_ptr() as usize);
-    log::line(format!("swapped the item table for the copy without the mods' rows: {swapped}"));
+    note(format!("swapped the item table for the copy without the mods' rows: {swapped}"));
 }
 
 unsafe fn hook_everything() -> String {
@@ -100,7 +92,7 @@ unsafe fn hook_everything() -> String {
         Err(e) => return format!("nothing hooked: {e}"),
     };
     let mut targets: Vec<(&str, &str)> = SIGNATURES.iter().filter(|s| s.start).map(|s| (s.name, s.aob)).collect();
-    targets.push(("QuitToTitle", AOB_QUIT_TO_TITLE));
+    targets.push(("QuitToTitle", crate::AOB_QUIT_TO_TITLE));
 
     let thunks = VirtualAlloc(std::ptr::null_mut(), 4096, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE);
     if thunks.is_null() {
@@ -109,7 +101,7 @@ unsafe fn hook_everything() -> String {
     let mut hooked = Vec::new();
     for (i, (name, aob)) in targets.iter().enumerate() {
         let Ok(target) = scan::find_function(&module, aob) else {
-            log::line(format!("{name}: not found, not hooked"));
+            note(format!("{name}: not found, not hooked"));
             continue;
         };
         let thunk = thunks.add(i * THUNK_STRIDE);
@@ -120,11 +112,30 @@ unsafe fn hook_everything() -> String {
                 std::ptr::write_unaligned(thunk.add(6) as *mut usize, trampoline as usize);
                 hooked.push(format!("{name} at +{:#x}", target - module.base));
             }
-            Err(e) => log::line(format!("{name}: hook failed: {e:?}")),
+            Err(e) => note(format!("{name}: hook failed: {e:?}")),
         }
     }
     match MinHook::enable_all_hooks() {
         Ok(()) => format!("hooked {} functions first: {}", hooked.len(), hooked.join(", ")),
         Err(e) => format!("hooks created but not enabled: {e:?}"),
     }
+}
+
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+
+/// One line in `ds2_hookfirst.log`. The test's own log isn't open yet when `DllMain` hooks.
+fn note(line: String) {
+    let Some(path) = LOG.get() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Hooks everything and starts the item table swap. Call from `DllMain`, with the DLL's folder.
+pub fn start(dir: &std::path::Path) {
+    let _ = LOG.set(dir.join("ds2_hookfirst.log"));
+    note(format!("---- ds2_hookfirst.log (ds2 {}) opened", env!("CARGO_PKG_VERSION")));
+    let summary = ds2::hooks::serialized(|| unsafe { hook_everything() });
+    note(summary);
+    std::thread::spawn(swap_item_table);
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ds2", "crates/probe", "crates/pocket-bonfire", "crates/regression", "crates/hookfirst"]
+members = ["crates/ds2", "crates/probe", "crates/pocket-bonfire", "crates/regression"]
 resolver = "2"
 
 [workspace.package]
