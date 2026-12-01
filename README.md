@@ -116,6 +116,29 @@ Your saved spot is a small text file per character in `Game\dllMods\pocket_bonfi
 apart by name, so two with the same name share a spot and a single feather. To get a new feather, delete
 that character's `.item` and `.txt` files.
 
+### Smart App Control
+
+The mod's DLLs aren't code-signed. With Windows 11 Smart App Control on, Windows blocks them without a
+prompt: the game starts normally, but without the mod, and no log file appears. Lazy Loader's
+`dinput8.dll` can be blocked the same way.
+
+To check whether it's on, paste this into PowerShell:
+
+```powershell
+(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy').VerifiedAndReputablePolicyState
+```
+
+`0` means off, `1` means on and `2` means evaluation mode, which can also block. No output means your
+Windows doesn't have Smart App Control.
+
+To confirm a block, open Event Viewer and go to **Applications and Services Logs > Microsoft > Windows >
+CodeIntegrity > Operational**. Look for events naming the mod's DLL or `dinput8.dll`.
+
+To fix it, turn it off under **Windows Security > App & browser control > Smart App Control**. Microsoft
+Defender keeps protecting the PC either way. On older Windows 11 builds, turning Smart App Control back
+on requires resetting or reinstalling Windows; recent 24H2 and 25H2 updates let you switch it back on from
+the same page.
+
 ## Building
 
 You need Rust and the MSVC compiler, plus the Lazy Loader 2.0.0 zip from Nexus:
