@@ -16,8 +16,8 @@ Scenarios:
             item uses mid-roll, with the menu open and right before a quit, no bonfire in the map,
             and a real bonfire's rest taking over.
   alone     Only the two mods: no other dllMods.
-  hooked    A test DLL (crates/hookfirst) loads first and hooks every function the mods hook, the
-            way another mod would.
+  hooked    The test DLL loads first and hooks every function the mods hook, the way another mod
+            would (crates/regression/src/hook_first.rs).
   seamless  The settings Seamless Co-op players use: the network check runs and neither mod blocks
             the network. The test DLL blocks it instead, so the modded game stays offline.
   coop      Real Seamless Co-op, started through ds2sc_launcher.exe, with the network open. Skipped
@@ -41,7 +41,9 @@ param(
     [switch]$InGame,
     [string[]]$Scenario = @('full', 'alone', 'hooked', 'seamless', 'coop', 'inventory', 'fresh', 'damaged'),
     [string]$EasyComeEasyGo = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'ds2-easy-come-easy-go'),
-    [string]$GameDir = 'C:\Games\Steam\steamapps\common\Dark Souls II Scholar of the First Sin\Game',
+    # The game's Game folder. Found through Steam's library list when left out, so it still works after
+    # the install moves to another drive.
+    [string]$GameDir = '',
     [string]$Exe = '',
     [int]$TimeoutMinutes = 15,
     # Logs every SuspendThread and ResumeThread call in the game to ds2_suspend_trace.log. It changes
@@ -54,6 +56,40 @@ $ErrorActionPreference = 'Stop'
 # Through -File a list arrives as one string, so split it here.
 $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $PocketBonfire = Split-Path $PSScriptRoot
+
+$sac = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+if ($sac -eq 1) {
+    Write-Warning "Smart App Control is on: Windows may refuse unsigned DLLs it doesn't know, such as DS2 Inventory Suite's winmm.dll. Blocked DLLs are reported by name."
+}
+
+# Every Steam library is listed in libraryfolders.vdf, under whichever Steam install the registry names.
+function Find-GameDir {
+    $game = 'steamapps\common\Dark Souls II Scholar of the First Sin\Game'
+    $steams = @(
+        (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath,
+        (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
+    ) | Where-Object { $_ }
+    $libraries = @(foreach ($steam in $steams) {
+        $steam
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            Select-String -Path $vdf -Pattern '"path"\s+"([^"]+)"' | ForEach-Object { $_.Matches[0].Groups[1].Value -replace '\\\\', '\' }
+        }
+    })
+    $libraries += Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'Games\Steam'; Join-Path $_.Root 'Steam' }
+    foreach ($library in $libraries | Select-Object -Unique) {
+        $dir = Join-Path $library $game
+        if (Test-Path (Join-Path $dir 'DarkSoulsII.exe')) { return $dir }
+    }
+    return $null
+}
+if (-not $GameDir) {
+    $GameDir = Find-GameDir
+    if (-not $GameDir) { throw "Couldn't find Dark Souls II in any Steam library. Pass -GameDir with the game's Game folder." }
+    Write-Host "Game folder: $GameDir"
+} elseif (-not (Test-Path (Join-Path $GameDir 'DarkSoulsII.exe'))) {
+    throw "No DarkSoulsII.exe in $GameDir. Pass the game's Game folder, or leave -GameDir out to find it through Steam."
+}
 if (-not $Exe) { $Exe = Join-Path $GameDir 'DarkSoulsII.exe' }
 $results = New-Object System.Collections.Generic.List[string]
 $script:prefix = ''
@@ -99,7 +135,7 @@ $saves = Join-Path $env:APPDATA 'DarkSoulsII'
 $run = Join-Path $PocketBonfire ("out\regression-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
 New-Item -ItemType Directory -Force $run | Out-Null
 
-$built = Invoke-Cargo $PocketBonfire build --release --quiet -p pocket-bonfire -p regression -p hookfirst
+$built = Invoke-Cargo $PocketBonfire build --release --quiet -p pocket-bonfire -p regression
 if (-not $built.Ok) { throw "build failed in $PocketBonfire`n$($built.Out)" }
 $haveEasy = Test-Path $EasyComeEasyGo
 if ($haveEasy) {
@@ -202,18 +238,18 @@ $scenarios = [ordered]@{
         Setup = { Get-ChildItem $dllMods -File -Filter '*.dll' | Where-Object { $ourNames -notcontains $_.Name } | Remove-Item }
     }
     hooked   = @{
-        Cfg   = @{ cycles = 1 }
+        # The test DLL plays the other mod. It was a DLL of its own, which Smart App Control blocked.
+        Cfg   = @{ cycles = 1; hook_first = 'true' }
         Setup = {
-            Copy-Item (Join-Path $PocketBonfire 'target\release\ds2_hookfirst.dll') $dllMods
             # First in the load order, so its hooks are in place before either mod looks.
             $out = foreach ($l in Get-Content $lazyLoad) {
-                if ($l -match '^\[LOADORDER\]') { $l; '0=ds2_hookfirst.dll' }
+                if ($l -match '^\[LOADORDER\]') { $l; '0=ds2_regression.dll' }
                 elseif ($l -match '^(\d+)=(.+)$') { '{0}={1}' -f ([int]$matches[1] + 1), $matches[2] }
                 else { $l }
             }
             Set-Content $lazyLoad $out -Encoding ascii
         }
-        Want  = @{ 'ds2_hookfirst.log' = @('hooked ', "swapped the item table for the copy without the mods' rows: true") }
+        Want  = @{ 'ds2_hookfirst.log' = @('hooked ', 'and every row named', "swapped the item table for the copy without the mods' rows: true") }
         Bad   = @{ 'ds2_hookfirst.log' = @('not found', 'hook failed', 'nothing hooked', 'not enabled', 'item table swap:') }
         # Once when the game made the table, and again after the swap took the rows away.
         Count = @{ 'pocket_bonfire.log' = @{ 'item row added' = 2 }; 'easy_come_easy_go.log' = @{ 'item row added' = 2 } }
@@ -362,6 +398,14 @@ foreach ($name in $Scenario) {
         foreach ($l in @($sc.GameLogs)) { if ($l -and (Test-Path (Join-Path $GameDir $l))) { Copy-Item (Join-Path $GameDir $l) $dir } }
     }
     finally { Restore-Game }
+
+    # Windows refusing a DLL (Smart App Control or another code integrity policy) leaves no log of
+    # its own, so say so by name rather than as a missing log.
+    $blocked = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3033, 3077; StartTime = $started } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'DarkSoulsII\.exe' } |
+        ForEach-Object { if ($_.Message -match '(?i)attempted to load (\S+\.dll)') { Split-Path $matches[1] -Leaf } } |
+        Select-Object -Unique
+    foreach ($dll in $blocked) { Note 'FAIL' "Windows refused to load $dll (code integrity policy, such as Smart App Control)" }
 
     # The test DLL's own results.
     $resultsFile = Join-Path $dir 'ds2_regression.results'

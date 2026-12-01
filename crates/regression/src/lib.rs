@@ -11,12 +11,15 @@
 //! - `extras`: also use the items mid-roll, with the menu open and right before a quit, and check the
 //!   edge cases: no bonfire in the map, and a real bonfire's rest taking over.
 //! - `block_network`: block the network here, for scenarios where the mods are told not to.
+//! - `hook_first`: act as another mod that hooks everything first and swaps the item table (see
+//!   `hook_first.rs`). The runner lists this DLL first in the load order for it.
 //!
 //! Each step writes `PASS`, `FAIL`, `SKIP` or `INFO` and a reason to `ds2_regression.results`.
 //! The runner checks the mods' own logs and the crash records on top of that.
 
 #![cfg(all(windows, target_pointer_width = "64"))]
 
+mod hook_first;
 mod suspend_trace;
 
 use ds2::game::{self, Addresses, ItemText, POCKET_BONFIRE_ITEM};
@@ -37,7 +40,7 @@ const MAIN_THREAD_WAIT: Duration = Duration::from_secs(3);
 const AFTER_COOLDOWN: Duration = Duration::from_millis(3500);
 const PAD_START: u16 = 0x0010;
 /// Easy Come, Easy Go's quit, `FeGroupInGameReturnTitleCheck`'s "yes": saves and goes to the title.
-const AOB_QUIT_TO_TITLE: &str = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 89 E0 22 00 00 E8 ? ? ? ? 48 8B 05 ? ? ? ? 33 D2";
+pub(crate) const AOB_QUIT_TO_TITLE: &str = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 89 E0 22 00 00 E8 ? ? ? ? 48 8B 05 ? ? ? ? 33 D2";
 
 static RESULTS: OnceLock<PathBuf> = OnceLock::new();
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -49,11 +52,12 @@ struct Config {
     extras: bool,
     block_network: bool,
     trace_suspends: bool,
+    hook_first: bool,
 }
 
 impl Config {
     fn load() -> Config {
-        let mut c = Config { scenario: "default".into(), cycles: 1, extras: false, block_network: false, trace_suspends: false };
+        let mut c = Config { scenario: "default".into(), cycles: 1, extras: false, block_network: false, trace_suspends: false, hook_first: false };
         let text = DIR.get().and_then(|d| std::fs::read_to_string(d.join("ds2_regression.cfg")).ok()).unwrap_or_default();
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -64,6 +68,7 @@ impl Config {
                 "extras" => c.extras = v == "true",
                 "block_network" => c.block_network = v == "true",
                 "trace_suspends" => c.trace_suspends = v == "true",
+                "hook_first" => c.hook_first = v == "true",
                 _ => {}
             }
         }
@@ -79,6 +84,9 @@ pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mu
             .unwrap_or_default();
         let _ = DIR.set(dir.clone());
         let config = Config::load();
+        if config.hook_first {
+            hook_first::start(&dir);
+        }
         // Who suspends which thread, for a freeze that leaves threads suspended. Off by default: the
         // tracing changes the timing enough that the freeze it's for stopped happening.
         unsafe {
@@ -217,6 +225,13 @@ fn run() {
         Ok(m) => m,
         Err(e) => return fail("start", e.to_string()),
     };
+    if config.hook_first {
+        // Loaded first, so the mods may still be on their way in.
+        let waited = Instant::now();
+        while !module_loaded("pocket_bonfire.dll") && waited.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let a = match game::resolve(&module) {
         Ok(a) => a,
         Err(e) => return fail("start", e.to_string()),
@@ -234,14 +249,14 @@ fn run() {
     info(
         "scenario",
         format!(
-            "{}: {} cycles, extras {}, test blocks the network {}; pocket_bonfire.dll {}, easy_come_easy_go.dll {}, ds2_hookfirst.dll {}",
+            "{}: {} cycles, extras {}, test blocks the network {}; pocket_bonfire.dll {}, easy_come_easy_go.dll {}, hooking first {}",
             config.scenario,
             config.cycles,
             config.extras,
             config.block_network,
             r.pocket,
             r.easy,
-            module_loaded("ds2_hookfirst.dll")
+            config.hook_first
         ),
     );
 
